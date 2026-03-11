@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useGoogleLogin } from "@react-oauth/google";
 
@@ -27,76 +27,190 @@ function GoogleIcon() {
       />
       <path
         fill="#1976D2"
-        d="M43.6 20.5H42V20H24v8h11.3c-.8 2.3-2.3-4.2-4.3 5.6l6.3 5.2C40.6 35.8 44 30.4 44 24c0-1.2-.1-2.3-.4-3.5z"
+        d="M43.6 20.5H42V20H24v8h11.3c-.8 2.3-2.3 4.2-4.3 5.6l6.3 5.2C40.6 35.8 44 30.4 44 24c0-1.2-.1-2.3-.4-3.5z"
       />
     </svg>
   );
 }
 
+const initialForm = {
+  firstName: "",
+  lastName: "",
+  matricNo: "",
+  institutionID: "",
+  email: "",
+  password: "",
+  agree: false,
+};
+
+const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export default function StudentSignup() {
   const nav = useNavigate();
-  const [form, setForm] = useState({
-    firstName: "",
-    lastName: "",
-    matricNo: "",
-    institutionID: "",
-    email: "",
-    password: "",
-    agree: false,
-  });
+
+  const [form, setForm] = useState(initialForm);
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [submitError, setSubmitError] = useState("");
+
   const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState("");
+  const [institutions, setInstitutions] = useState([]);
+  const [institutionsLoading, setInstitutionsLoading] = useState(true);
+  const [institutionsError, setInstitutionsError] = useState("");
+
+  const institutionOptions = useMemo(
+    () => (Array.isArray(institutions) ? institutions : []),
+    [institutions]
+  );
+
+  useEffect(() => {
+    loadInstitutions();
+  }, []);
+
+  async function loadInstitutions() {
+    try {
+      setInstitutionsLoading(true);
+      setInstitutionsError("");
+
+      const response = await authApi.getInstitutionsForDropdown();
+      const list = Array.isArray(response?.data) ? response.data : [];
+
+      setInstitutions(list);
+    } catch (error) {
+      setInstitutions([]);
+      setInstitutionsError(
+        error?.message || "Failed to load institutions."
+      );
+    } finally {
+      setInstitutionsLoading(false);
+    }
+  }
+
+  function handleChange(field, value) {
+    setForm((prev) => ({
+      ...prev,
+      [field]: value,
+    }));
+
+    setFieldErrors((prev) => ({
+      ...prev,
+      [field]: "",
+    }));
+
+    setSubmitError("");
+  }
+
+  function validateForm(values) {
+    const errors = {};
+
+    const firstName = values.firstName.trim();
+    const lastName = values.lastName.trim();
+    const matricNo = values.matricNo.trim();
+    const email = values.email.trim();
+    const password = values.password.trim();
+
+    if (!firstName) {
+      errors.firstName = "First name is required.";
+    }
+
+    if (!lastName) {
+      errors.lastName = "Last name is required.";
+    }
+
+    if (!matricNo) {
+      errors.matricNo = "Matriculation number is required.";
+    }
+
+    if (!values.institutionID) {
+      errors.institutionID = "Please select your institution.";
+    } else {
+      const validInstitution = institutionOptions.some(
+        (item) => item.value === values.institutionID
+      );
+
+      if (!validInstitution) {
+        errors.institutionID = "Please select a valid institution.";
+      }
+    }
+
+    if (!email) {
+      errors.email = "Email address is required.";
+    } else if (!emailRegex.test(email)) {
+      errors.email = "Enter a valid email address.";
+    }
+
+    if (!password) {
+      errors.password = "Password is required.";
+    }
+
+    if (!values.agree) {
+      errors.agree = "You must agree to the terms to continue.";
+    }
+
+    return errors;
+  }
 
   const googleSignup = useGoogleLogin({
     flow: "auth-code",
     onSuccess: async ({ code }) => {
       try {
-        setErr("");
+        setSubmitError("");
         setLoading(true);
 
-        const data = await authApi.googleLogin({ code });
+        const response = await authApi.googleLogin({ code });
 
-        if (data?.token) localStorage.setItem("token", data.token);
+        const token =
+          response?.data?.token ||
+          response?.token ||
+          null;
+
+        if (typeof token === "string" && token.split(".").length === 3) {
+          localStorage.setItem("token", token);
+        }
+
         localStorage.setItem("role", "student");
-
         nav("/dashboard", { replace: true });
-      } catch (e) {
-        setErr(e?.message || "Google signup failed");
+      } catch (error) {
+        setSubmitError(error?.message || "Google signup failed.");
       } finally {
         setLoading(false);
       }
     },
-    onError: () => setErr("Google signup failed"),
+    onError: () => setSubmitError("Google signup failed."),
   });
 
   async function onSubmit(e) {
     e.preventDefault();
-    setErr("");
+    setSubmitError("");
 
-    if (!form.agree) {
-      setErr("Please agree to the terms to continue.");
+    const errors = validateForm(form);
+    setFieldErrors(errors);
+
+    if (Object.keys(errors).length > 0) {
       return;
     }
 
-    setLoading(true);
+    const payload = {
+      firstName: form.firstName.trim(),
+      lastName: form.lastName.trim(),
+      email: form.email.trim(),
+      password: form.password.trim(),
+      matricNo: form.matricNo.trim(),
+      institutionID: form.institutionID,
+    };
 
     try {
-      await authApi.studentSignup({
-        firstName: form.firstName,
-        lastName: form.lastName,
-        matricNo: form.matricNo,
-        institutionID: form.institutionID,
-        email: form.email,
-        password: form.password,
-      });
-
-      nav("/register-success?role=student");
-    } catch (e) {
-      setErr(e?.message || "Signup failed");
+      setLoading(true);
+      await authApi.studentSignup(payload);
+      nav("/register-success?role=student", { replace: true });
+    } catch (error) {
+      setSubmitError(error?.message || "Signup failed.");
     } finally {
       setLoading(false);
     }
   }
+
+  const isSubmitDisabled =
+    loading || institutionsLoading || institutionOptions.length === 0;
 
   return (
     <SplitAuthLayout
@@ -109,69 +223,160 @@ export default function StudentSignup() {
           It only takes a minute to create your account
         </p>
 
-        <form onSubmit={onSubmit} className="mt-6 space-y-5">
+        <form onSubmit={onSubmit} className="mt-6 space-y-5" noValidate>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            <Input
-              placeholder="First Name"
-              value={form.firstName}
-              onChange={(e) =>
-                setForm((s) => ({ ...s, firstName: e.target.value }))
-              }
-            />
-            <Input
-              placeholder="Last Name"
-              value={form.lastName}
-              onChange={(e) =>
-                setForm((s) => ({ ...s, lastName: e.target.value }))
-              }
-            />
+            <div>
+              <Input
+                placeholder="First Name"
+                value={form.firstName}
+                onChange={(e) => handleChange("firstName", e.target.value)}
+              />
+              {fieldErrors.firstName ? (
+                <p className="mt-1 text-sm text-red-600">
+                  {fieldErrors.firstName}
+                </p>
+              ) : null}
+            </div>
+
+            <div>
+              <Input
+                placeholder="Last Name"
+                value={form.lastName}
+                onChange={(e) => handleChange("lastName", e.target.value)}
+              />
+              {fieldErrors.lastName ? (
+                <p className="mt-1 text-sm text-red-600">
+                  {fieldErrors.lastName}
+                </p>
+              ) : null}
+            </div>
           </div>
 
-          <Input
-            placeholder="Matriculation No."
-            value={form.matricNo}
-            onChange={(e) =>
-              setForm((s) => ({ ...s, matricNo: e.target.value }))
-            }
-          />
-
-          <Input
-            placeholder="Institution"
-            value={form.institutionID}
-            onChange={(e) =>
-              setForm((s) => ({ ...s, institutionID: e.target.value }))
-            }
-          />
-
-          <Input
-            placeholder="Email address"
-            value={form.email}
-            onChange={(e) => setForm((s) => ({ ...s, email: e.target.value }))}
-          />
-
-          <Input
-            placeholder="Password"
-            type="password"
-            value={form.password}
-            onChange={(e) =>
-              setForm((s) => ({ ...s, password: e.target.value }))
-            }
-          />
-
-          <label className="flex items-center gap-3 text-[10px] text-[#8E8E93]">
-            <input
-              type="checkbox"
-              checked={form.agree}
-              onChange={(e) =>
-                setForm((s) => ({ ...s, agree: e.target.checked }))
-              }
+          <div>
+            <Input
+              placeholder="Matriculation No."
+              value={form.matricNo}
+              onChange={(e) => handleChange("matricNo", e.target.value)}
             />
-            I agree to EduPay’s Terms of Services and Privacy Policy in line with my institution.
-          </label>
+            {fieldErrors.matricNo ? (
+              <p className="mt-1 text-sm text-red-600">
+                {fieldErrors.matricNo}
+              </p>
+            ) : null}
+          </div>
 
-          {err ? <p className="text-red-600 text-sm">{err}</p> : null}
+          <div>
+            <div className="relative">
+              <select
+                value={form.institutionID}
+                onChange={(e) => handleChange("institutionID", e.target.value)}
+                disabled={institutionsLoading}
+                className={`w-full h-[58px] rounded-[18px] border bg-white px-5 pr-12 text-sm md:text-base outline-none appearance-none transition ${
+                  fieldErrors.institutionID
+                    ? "border-red-500 focus:border-red-500"
+                    : "border-[#8E8E93] focus:border-[#3C22F2]"
+                } ${institutionsLoading ? "text-[#A1A1AA]" : "text-[#1F1F1F]"}`}
+              >
+                <option value="">
+                  {institutionsLoading
+                    ? "Loading institutions..."
+                    : "Select Institution"}
+                </option>
 
-          <Button disabled={loading}>
+                {institutionOptions.map((institution) => (
+                  <option key={institution.value} value={institution.value}>
+                    {institution.text}
+                  </option>
+                ))}
+              </select>
+
+              <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-[#8E8E93]">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M5 7.5L10 12.5L15 7.5"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </span>
+            </div>
+
+            {fieldErrors.institutionID ? (
+              <p className="mt-1 text-sm text-red-600">
+                {fieldErrors.institutionID}
+              </p>
+            ) : null}
+
+            {institutionsError ? (
+              <div className="mt-2 flex items-center gap-3">
+                <p className="text-sm text-red-600">{institutionsError}</p>
+                <button
+                  type="button"
+                  onClick={loadInstitutions}
+                  className="text-sm font-medium text-[#3C22F2] hover:underline"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          <div>
+            <Input
+              placeholder="Email address"
+              type="email"
+              value={form.email}
+              onChange={(e) => handleChange("email", e.target.value)}
+            />
+            {fieldErrors.email ? (
+              <p className="mt-1 text-sm text-red-600">{fieldErrors.email}</p>
+            ) : null}
+          </div>
+
+          <div>
+            <Input
+              placeholder="Password"
+              type="password"
+              value={form.password}
+              onChange={(e) => handleChange("password", e.target.value)}
+            />
+            {fieldErrors.password ? (
+              <p className="mt-1 text-sm text-red-600">{fieldErrors.password}</p>
+            ) : null}
+          </div>
+
+          <div>
+            <label className="flex items-start gap-3 text-[10px] text-[#8E8E93]">
+              <input
+                type="checkbox"
+                checked={form.agree}
+                onChange={(e) => handleChange("agree", e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                I agree to EduPay’s Terms of Service and Privacy Policy in line
+                with my institution.
+              </span>
+            </label>
+
+            {fieldErrors.agree ? (
+              <p className="mt-1 text-sm text-red-600">{fieldErrors.agree}</p>
+            ) : null}
+          </div>
+
+          {submitError ? (
+            <p className="text-sm text-red-600">{submitError}</p>
+          ) : null}
+
+          <Button disabled={isSubmitDisabled}>
             {loading ? "Signing up..." : "Sign Up"}
           </Button>
 
@@ -188,12 +393,12 @@ export default function StudentSignup() {
             Continue with Google
           </button>
 
-          <p className="text-center text-sm text-[#8E8EA8] mt-6">
+          <p className="mt-6 text-center text-sm text-[#8E8EA8]">
             Already registered?{" "}
             <button
               type="button"
               onClick={() => nav("/login/student")}
-              className="text-[#D359FF] font-semibold hover:underline"
+              className="font-semibold text-[#D359FF] hover:underline"
             >
               Sign In
             </button>
